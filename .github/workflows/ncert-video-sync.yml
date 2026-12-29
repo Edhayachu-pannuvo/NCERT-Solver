@@ -34,11 +34,12 @@ jobs:
 
       - name: Auto-link new official NCERT videos
         env:
+          CLASSES: ${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}
+          FULL_SYNC: ${{ github.event.inputs.full || 'false' }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: |
-          CLASSES="${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}"
           MODE_FLAG="--rss-only"
-          if [ "${{ github.event.inputs.full }}" = "true" ]; then
+          if [ "$FULL_SYNC" = "true" ]; then
             MODE_FLAG=""
           fi
           python -m src.ingestion.video_sync --classes "$CLASSES" $MODE_FLAG
@@ -56,9 +57,21 @@ jobs:
           fi
 
       - name: Notify backend webhook (optional)
-        if: ${{ secrets.NCERT_WEBHOOK_URL != '' }}
+        env:
+          CLASSES: ${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}
+          NCERT_WEBHOOK_URL: ${{ secrets.NCERT_WEBHOOK_URL }}
+          NCERT_WEBHOOK_SECRET: ${{ secrets.NCERT_WEBHOOK_SECRET }}
         run: |
-          curl -fsS -X POST "${{ secrets.NCERT_WEBHOOK_URL }}/webhook/ncert-videos-sync" \
+          if [ -z "$NCERT_WEBHOOK_URL" ]; then
+            echo "NCERT_WEBHOOK_URL not set; skipping webhook notification."
+            exit 0
+          fi
+          URL="${NCERT_WEBHOOK_URL%/}"
+          case "$URL" in
+            */webhook/*) TARGET="$URL" ;;
+            *) TARGET="$URL/webhook/ncert-videos-sync" ;;
+          esac
+          curl -fsS -X POST "$TARGET" \
             -H "Content-Type: application/json" \
-            -H "X-Webhook-Secret: ${{ secrets.NCERT_WEBHOOK_SECRET }}" \
-            -d '{"classes":"${{ github.event.inputs.classes || '5-12' }}","rss_only":true}' || true
+            -H "X-Webhook-Secret: $NCERT_WEBHOOK_SECRET" \
+            -d "{\"classes\":\"$CLASSES\",\"rss_only\":true}" || true

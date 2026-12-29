@@ -37,19 +37,21 @@ jobs:
           pip install --no-cache-dir pymupdf numpy pillow python-dotenv
 
       - name: Sync official NCERT textbooks (Classes 5-12)
+        env:
+          CLASSES: ${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}
+          FORCE_SYNC: ${{ github.event.inputs.force || 'false' }}
         run: |
-          CLASSES="${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}"
           FORCE_FLAG=""
-          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+          if [ "$FORCE_SYNC" = "true" ]; then
             FORCE_FLAG="--force"
           fi
           python -m src.ingestion.ncert_sync --classes "$CLASSES" $FORCE_FLAG
 
       - name: Sync & auto-link official NCERT videos (Classes 5-12)
         env:
+          CLASSES: ${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: |
-          CLASSES="${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}"
           python -m src.ingestion.video_sync --classes "$CLASSES"
 
       - name: Commit and push updated NCERT syllabus & video data
@@ -65,9 +67,21 @@ jobs:
           fi
 
       - name: Notify backend webhook (optional)
-        if: ${{ secrets.NCERT_WEBHOOK_URL != '' }}
+        env:
+          CLASSES: ${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}
+          NCERT_WEBHOOK_URL: ${{ secrets.NCERT_WEBHOOK_URL }}
+          NCERT_WEBHOOK_SECRET: ${{ secrets.NCERT_WEBHOOK_SECRET }}
         run: |
-          curl -fsS -X POST "${{ secrets.NCERT_WEBHOOK_URL }}" \
+          if [ -z "$NCERT_WEBHOOK_URL" ]; then
+            echo "NCERT_WEBHOOK_URL not set; skipping webhook notification."
+            exit 0
+          fi
+          URL="${NCERT_WEBHOOK_URL%/}"
+          case "$URL" in
+            */webhook/*) TARGET="$URL" ;;
+            *) TARGET="$URL/webhook/ncert-sync" ;;
+          esac
+          curl -fsS -X POST "$TARGET" \
             -H "Content-Type: application/json" \
-            -H "X-Webhook-Secret: ${{ secrets.NCERT_WEBHOOK_SECRET }}" \
-            -d '{"classes":"${{ github.event.inputs.classes || '5-12' }}","source":"github-actions"}' || true
+            -H "X-Webhook-Secret: $NCERT_WEBHOOK_SECRET" \
+            -d "{\"classes\":\"$CLASSES\",\"source\":\"github-actions\"}" || true
