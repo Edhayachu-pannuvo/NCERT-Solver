@@ -15,7 +15,7 @@ class OpenRouterLLM:
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
-            "HTTP-Referer": "http://localhost:3000",
+            "HTTP-Referer": os.getenv("APP_PUBLIC_URL", "http://localhost:3000"),
             "X-Title": "NCERT Solver",
         }
         
@@ -26,11 +26,10 @@ class OpenRouterLLM:
             ],
             "temperature": 0.7,
             "max_tokens": 1000,
-            # "provider": { "ignore": ["Venice"] } # Optional: ignore specific providers if they are problematic
         }
         
         try:
-            response = requests.post(self.base_url, headers=headers, json=payload)
+            response = requests.post(self.base_url, headers=headers, json=payload, timeout=45)
             response.raise_for_status()
             result = response.json()
             # OpenRouter standard OpenAI-compatible response format

@@ -1,0 +1,73 @@
+name: NCERT Official Syllabus Auto-Sync (Classes 5-12)
+
+on:
+  schedule:
+    # Runs automatically every Sunday at 02:00 UTC to fetch any new/revised NCERT books
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+    inputs:
+      classes:
+        description: "Classes to sync (e.g. 5-12 or 10,11,12)"
+        required: false
+        default: "5-12"
+      force:
+        description: "Force re-download even if ETag matches"
+        required: false
+        default: "false"
+  repository_dispatch:
+    types: [ncert-sync]
+
+permissions:
+  contents: write
+
+jobs:
+  sync-ncert:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ingestion dependencies
+        run: |
+          pip install --no-cache-dir pymupdf numpy pillow python-dotenv
+
+      - name: Sync official NCERT textbooks (Classes 5-12)
+        run: |
+          CLASSES="${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}"
+          FORCE_FLAG=""
+          if [ "${{ github.event.inputs.force }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          python -m src.ingestion.ncert_sync --classes "$CLASSES" $FORCE_FLAG
+
+      - name: Sync & auto-link official NCERT videos (Classes 5-12)
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          CLASSES="${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}"
+          python -m src.ingestion.video_sync --classes "$CLASSES"
+
+      - name: Commit and push updated NCERT syllabus & video data
+        run: |
+          git config user.name "ncert-auto-sync[bot]"
+          git config user.email "ncert-auto-sync[bot]@users.noreply.github.com"
+          git add data/processed data/sync_manifest.json data/video_catalog.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ncert): auto-sync official NCERT textbooks & videos ($(date -u +%Y-%m-%d))"
+            git push
+          else
+            echo "All NCERT textbooks and videos are already up to date."
+          fi
+
+      - name: Notify backend webhook (optional)
+        if: ${{ secrets.NCERT_WEBHOOK_URL != '' }}
+        run: |
+          curl -fsS -X POST "${{ secrets.NCERT_WEBHOOK_URL }}" \
+            -H "Content-Type: application/json" \
+            -H "X-Webhook-Secret: ${{ secrets.NCERT_WEBHOOK_SECRET }}" \
+            -d '{"classes":"${{ github.event.inputs.classes || '5-12' }}","source":"github-actions"}' || true

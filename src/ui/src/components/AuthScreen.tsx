@@ -13,12 +13,10 @@ import {
 } from 'lucide-react';
 import {
     signInWithGoogle,
-    auth
+    signInWithEmail,
+    registerWithEmail,
+    isFirebaseConfigured
 } from '../lib/firebase';
-import {
-    createUserWithEmailAndPassword,
-    signInWithEmailAndPassword
-} from 'firebase/auth';
 
 const AuthScreen: React.FC = () => {
     const [isLogin, setIsLogin] = useState(true);
@@ -34,12 +32,12 @@ const AuthScreen: React.FC = () => {
 
         try {
             if (isLogin) {
-                await signInWithEmailAndPassword(auth, email, password);
+                await signInWithEmail(email, password);
             } else {
-                await createUserWithEmailAndPassword(auth, email, password);
+                await registerWithEmail(email, password);
             }
         } catch (err: any) {
-            setError(err.message.replace('Firebase:', '').trim());
+            setError((err.message || 'Authentication failed').replace('Firebase:', '').trim());
         } finally {
             setLoading(false);
         }

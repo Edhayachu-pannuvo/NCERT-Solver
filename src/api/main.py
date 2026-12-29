@@ -1,24 +1,40 @@
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response, FileResponse
 from pydantic import BaseModel
 from typing import List, Optional
 from src.rag.rag_pipeline import RAGPipeline
 from src.ingestion.ingest_books import DataIngestor
 import os
+import re
 import shutil
 import json
 
 app = FastAPI(title="NCERT Solver API")
 
-# Enable CORS for frontend
+# Configurable CORS for production
+allowed_origins_env = os.getenv("ALLOWED_ORIGINS", "*")
+allowed_origins = [o.strip() for o in allowed_origins_env.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
+    allow_origins=allowed_origins,
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
 
-# Initialize Pipeline (Note: This might be heavy for startup)
+
+@app.middleware("http")
+async def strip_api_prefix(request: Request, call_next):
+    """
+    Allows both /chat and /api/chat to hit the same FastAPI routes in production
+    (when Vite dev proxy is not running).
+    """
+    if request.url.path.startswith("/api/"):
+        request.scope["path"] = request.url.path[4:]
+    return await call_next(request)
+
+
+# Initialize Pipeline
 pipeline = RAGPipeline()
 ingestor = DataIngestor()
 
@@ -46,14 +62,41 @@ class MissionRequest(BaseModel):
 async def root():
     return {"message": "NCERT Solver API is running"}
 
+
+@app.get("/health")
+async def health():
+    chapters_count = (
+        len([f for f in os.listdir("data/processed") if f.endswith(".json")])
+        if os.path.exists("data/processed")
+        else 0
+    )
+    return {
+        "status": "ok",
+        "vector_store_mode": "pinecone" if pipeline.vector_store.use_pinecone else "local_tfidf",
+        "chunks_indexed": len(pipeline.vector_store.local_docs) if not pipeline.vector_store.use_pinecone else None,
+        "llm_providers": [llm.__class__.__name__ for llm in pipeline.llms],
+        "chapters_count": chapters_count,
+    }
+
+
 @app.post("/chat")
-async def chat(request: QueryRequest):
+async def chat(
+    request: QueryRequest,
+    x_openrouter_key: Optional[str] = Header(default=None),
+    x_gemini_key: Optional[str] = Header(default=None),
+    x_ai_model: Optional[str] = Header(default=None),
+):
+    if not (request.query or "").strip():
+        raise HTTPException(status_code=400, detail="Query cannot be empty.")
     try:
         response = pipeline.generate_response(
-            query=request.query,
+            query=request.query.strip(),
             grade=request.grade,
             subject=request.subject,
-            filename=request.filename
+            filename=request.filename,
+            user_openrouter_key=x_openrouter_key,
+            user_gemini_key=x_gemini_key,
+            user_model=x_ai_model,
         )
         return response
     except Exception as e:
@@ -65,39 +108,47 @@ async def upload_document(
     grade: str = Form(...),
     subject: str = Form(...)
 ):
-    # Save file to data/raw
-    save_dir = os.path.join("data/raw", grade, subject)
+    safe_filename = os.path.basename(file.filename or "")
+    if not safe_filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
+    safe_filename = re.sub(r"[^A-Za-z0-9._-]", "_", safe_filename)
+    safe_grade = re.sub(r"[^A-Za-z0-9_-]", "", grade) or "10"
+    safe_subject = re.sub(r"[^A-Za-z0-9 _-]", "", subject).strip() or "General"
+
+    save_dir = os.path.join("data/raw", safe_grade, safe_subject)
     os.makedirs(save_dir, exist_ok=True)
     
-    file_path = os.path.join(save_dir, file.filename)
+    file_path = os.path.join(save_dir, safe_filename)
     with open(file_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
     
-    # Trigger ingestion
     try:
         ingestor.ingest_file(file_path)
-        return {"status": "success", "message": f"File {file.filename} uploaded and indexed."}
+        pipeline.vector_store.index_processed_files()
+        return {"status": "success", "message": f"File {safe_filename} uploaded and indexed."}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Ingestion failed: {str(e)}")
 
 @app.post("/feedback")
 async def feedback(request: FeedbackRequest):
-    # Log feedback to a file or database
+    os.makedirs("data", exist_ok=True)
     feedback_path = "data/feedback.jsonl"
     with open(feedback_path, "a", encoding="utf-8") as f:
-        f.write(request.json() + "\n")
+        f.write(request.model_dump_json() + "\n")
     return {"status": "success"}
 
 @app.get("/library")
-async def get_library():
+async def get_library(grade: Optional[str] = None):
     """
-    Returns a list of all processed chapters/books using their PDF filenames as titles.
+    Returns a list of all processed chapters/books using their PDF filenames as titles,
+    optionally filtered by grade (5-12), along with available_grades.
     """
     processed_dir = "data/processed"
     if not os.path.exists(processed_dir):
-        return {"subjects": []}
+        return {"subjects": [], "available_grades": [], "supported_grades": ["5", "6", "7", "8", "9", "10", "11", "12"]}
     
     library = {}
+    available_grades = set()
     
     for filename in os.listdir(processed_dir):
         if filename.endswith(".json"):
@@ -108,7 +159,12 @@ async def get_library():
                 
                 metadata = data.get("metadata", {})
                 subject = metadata.get("subject", "General")
-                grade = metadata.get("grade", "10")
+                item_grade = str(metadata.get("grade", "10"))
+                available_grades.add(item_grade)
+
+                if grade and item_grade != str(grade):
+                    continue
+
                 filename_base = metadata.get("filename", filename)
 
                 # Rename Social Science subjects to specific disciplines
@@ -121,7 +177,6 @@ async def get_library():
                 elif "jess3" in filename_base:
                     subject = "History"
                 
-                # Use the original PDF filename from metadata as the title
                 title = metadata.get("filename", filename)
 
                 if subject not in library:
@@ -130,7 +185,7 @@ async def get_library():
                 library[subject].append({
                     "id": filename,
                     "title": title,
-                    "grade": grade,
+                    "grade": item_grade,
                     "filename": metadata.get("filename")
                 })
             except Exception as e:
@@ -143,10 +198,332 @@ async def get_library():
             "chapters": chapters
         })
         
-    return {"subjects": formatted_library}
+    return {
+        "subjects": formatted_library,
+        "available_grades": sorted(available_grades, key=lambda x: int(x) if x.isdigit() else 99),
+        "supported_grades": ["5", "6", "7", "8", "9", "10", "11", "12"],
+    }
+
+
+_sync_state = {"running": False, "last_result": None}
+
+
+class SyncRequest(BaseModel):
+    classes: Optional[str] = "5-12"
+    force: Optional[bool] = False
+
+
+@app.get("/sync/status")
+async def get_sync_status():
+    from src.ingestion.ncert_sync import MANIFEST_PATH, DEFAULT_NCERT_CATALOG
+    manifest = {"last_sync": None, "books": {}, "source": "https://ncert.nic.in/textbook.php"}
+    if os.path.exists(MANIFEST_PATH):
+        try:
+            with open(MANIFEST_PATH, "r", encoding="utf-8") as f:
+                manifest = json.load(f)
+        except Exception:
+            pass
+
+    processed_count = len([f for f in os.listdir("data/processed") if f.endswith(".json")]) if os.path.exists("data/processed") else 0
+    return {
+        "running": _sync_state["running"],
+        "last_sync": manifest.get("last_sync"),
+        "source": manifest.get("source"),
+        "synced_books_count": len(manifest.get("books", {})),
+        "processed_chapters_count": processed_count,
+        "supported_classes": list(DEFAULT_NCERT_CATALOG.keys()),
+        "last_result": _sync_state["last_result"],
+    }
+
+
+@app.post("/webhook/ncert-sync")
+async def webhook_ncert_sync(
+    request: SyncRequest = SyncRequest(),
+    x_webhook_secret: Optional[str] = Header(default=None),
+):
+    """
+    Webhook / trigger endpoint to sync official NCERT textbooks (Classes 5-12)
+    and refresh the vector index automatically.
+    """
+    expected_secret = os.getenv("NCERT_WEBHOOK_SECRET")
+    if expected_secret and x_webhook_secret != expected_secret:
+        raise HTTPException(status_code=403, detail="Invalid webhook secret")
+
+    if _sync_state["running"]:
+        return {"status": "already_running", "message": "NCERT sync is already in progress."}
+
+    import threading
+    from src.ingestion.ncert_sync import NCERTSyncEngine, parse_classes_arg
+
+    def _run_sync():
+        _sync_state["running"] = True
+        try:
+            engine = NCERTSyncEngine()
+            res = engine.sync_classes(parse_classes_arg(request.classes or "5-12"), force=bool(request.force))
+            pipeline.vector_store.index_processed_files()
+            # Invalidate rendered PNG cache so revised NCERT PDFs show fresh pages/figures
+            if os.path.exists("data/cache"):
+                shutil.rmtree("data/cache", ignore_errors=True)
+            # Also refresh official NCERT video links for synced classes
+            try:
+                from src.ingestion.video_sync import NCERTVideoSyncEngine
+                v_engine = NCERTVideoSyncEngine()
+                res["videos_sync"] = v_engine.sync_rss_and_playlists(classes=parse_classes_arg(request.classes or "5-12"))
+            except Exception as ve:
+                res["videos_sync_error"] = str(ve)
+            _sync_state["last_result"] = res
+        except Exception as e:
+            _sync_state["last_result"] = {"error": str(e)}
+        finally:
+            _sync_state["running"] = False
+
+    threading.Thread(target=_run_sync, daemon=True).start()
+    return {"status": "started", "classes": request.classes or "5-12"}
+
+
+_video_sync_state = {"running": False, "last_result": None}
+
+
+class VideoSyncRequest(BaseModel):
+    classes: Optional[str] = "5-12"
+    rss_only: Optional[bool] = False
+    force: Optional[bool] = False
+
+
+@app.get("/videos/status")
+async def get_videos_status():
+    from src.ingestion.video_sync import NCERTVideoSyncEngine
+    engine = NCERTVideoSyncEngine()
+    return {
+        "running": _video_sync_state["running"],
+        "last_result": _video_sync_state["last_result"],
+        **engine.get_status(),
+    }
+
+
+@app.get("/videos/{chapter_id}")
+async def get_chapter_videos(chapter_id: str, refresh: bool = False):
+    """
+    Returns official NCERT YouTube videos automatically linked to a chapter.
+    Uses cached data/video_catalog.json and dynamically queries @NCERTOFFICIAL
+    when missing or when refresh=true.
+    """
+    from src.ingestion.video_sync import NCERTVideoSyncEngine
+    safe_name = os.path.basename(chapter_id)
+    engine = NCERTVideoSyncEngine()
+    try:
+        return engine.get_videos_for_chapter(safe_name, refresh=refresh)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Chapter not found")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to load chapter videos: {e}")
+
+
+@app.post("/webhook/ncert-videos-sync")
+async def webhook_ncert_videos_sync(
+    request: VideoSyncRequest = VideoSyncRequest(),
+    x_webhook_secret: Optional[str] = Header(default=None),
+):
+    """
+    Webhook / trigger endpoint to discover new official NCERT videos (RSS, playlists,
+    and channel search) and automatically link them to syllabus chapters.
+    """
+    expected_secret = os.getenv("NCERT_WEBHOOK_SECRET")
+    if expected_secret and x_webhook_secret != expected_secret:
+        raise HTTPException(status_code=403, detail="Invalid webhook secret")
+
+    if _video_sync_state["running"]:
+        return {"status": "already_running", "message": "NCERT video sync is already in progress."}
+
+    import threading
+    from src.ingestion.video_sync import NCERTVideoSyncEngine, _parse_classes
+
+    def _run_video_sync():
+        _video_sync_state["running"] = True
+        try:
+            engine = NCERTVideoSyncEngine()
+            classes = _parse_classes(request.classes or "5-12")
+            if request.rss_only:
+                res = engine.sync_rss_and_playlists(classes=classes)
+            else:
+                res = engine.sync_chapters(classes=classes, force=bool(request.force))
+            _video_sync_state["last_result"] = res
+        except Exception as e:
+            _video_sync_state["last_result"] = {"error": str(e)}
+        finally:
+            _video_sync_state["running"] = False
+
+    threading.Thread(target=_run_video_sync, daemon=True).start()
+    return {"status": "started", "classes": request.classes or "5-12", "rss_only": bool(request.rss_only)}
+
+@app.get("/chapter/{chapter_id}")
+async def get_chapter(chapter_id: str):
+    """
+    Returns full textbook pages and generated tour steps for a processed chapter JSON.
+    """
+    safe_name = os.path.basename(chapter_id)
+    file_path = os.path.join("data/processed", safe_name)
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="Chapter not found")
+
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to read chapter: {e}")
+
+    metadata = data.get("metadata", {})
+    pages = data.get("pages", [])
+    subject = metadata.get("subject", "General")
+    filename_base = metadata.get("filename", safe_name)
+    if "jess1" in filename_base or subject == "Social1":
+        subject = "Geography"
+    elif "jess2" in filename_base or "Social-Economics" in subject:
+        subject = "Economics"
+    elif "jess4" in filename_base or "Social-Politics" in subject:
+        subject = "Politics"
+    elif "jess3" in filename_base:
+        subject = "History"
+
+    from src.api.lesson_builder import build_lesson_tour_steps
+    tour_steps = build_lesson_tour_steps(pages, subject, filename_base)
+
+    # Mark pages that contain Activity/Figure boxes so the UI can show the visual crop
+    source_pdf = metadata.get("source", "")
+    if source_pdf and os.path.exists(source_pdf):
+        try:
+            import fitz
+            doc = fitz.open(source_pdf)
+            for p in pages:
+                pno = int(p.get("page_number", 1)) - 1
+                if 0 <= pno < len(doc):
+                    pg = doc[pno]
+                    has_fig = bool(pg.search_for("Figure") or pg.search_for("Activity"))
+                    p["has_visual"] = has_fig
+            doc.close()
+        except Exception:
+            pass
+
+    return {
+        "id": safe_name,
+        "title": filename_base,
+        "subject": subject,
+        "grade": metadata.get("grade", "10"),
+        "pages": pages,
+        "tour_steps": tour_steps
+    }
+
+
+def _resolve_chapter_pdf(chapter_id: str) -> str:
+    safe_name = os.path.basename(chapter_id)
+    file_path = os.path.join("data/processed", safe_name)
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="Chapter not found")
+    with open(file_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    source_pdf = data.get("metadata", {}).get("source", "")
+    if not source_pdf or not os.path.exists(source_pdf):
+        raise HTTPException(status_code=404, detail="Source PDF not found")
+    return source_pdf
+
+
+def _is_cache_fresh(cache_path: str, pdf_path: str) -> bool:
+    return os.path.exists(cache_path) and os.path.getmtime(cache_path) >= os.path.getmtime(pdf_path)
+
+
+@app.get("/page-image/{chapter_id}/{page_number}")
+async def get_page_image(chapter_id: str, page_number: int):
+    """
+    Renders an official NCERT textbook page as a crisp PNG image (with fresh disk cache).
+    """
+    import fitz
+
+    if page_number < 1:
+        raise HTTPException(status_code=400, detail="page_number must be >= 1")
+
+    pdf_path = _resolve_chapter_pdf(chapter_id)
+    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(chapter_id))
+    cache_dir = "data/cache/pages"
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_path = os.path.join(cache_dir, f"{safe_id}_p{page_number}.png")
+
+    if _is_cache_fresh(cache_path, pdf_path):
+        return FileResponse(
+            cache_path,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    doc = fitz.open(pdf_path)
+    idx = page_number - 1
+    if idx < 0 or idx >= len(doc):
+        doc.close()
+        raise HTTPException(status_code=404, detail="Page out of range")
+
+    pix = doc[idx].get_pixmap(dpi=150)
+    pix.save(cache_path)
+    doc.close()
+    return FileResponse(
+        cache_path,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/figure-image/{chapter_id}/{page_number}")
+async def get_figure_image(chapter_id: str, page_number: int):
+    """
+    Crops the Activity / Figure visual region from the official NCERT PDF page (with fresh disk cache).
+    """
+    import fitz
+
+    if page_number < 1:
+        raise HTTPException(status_code=400, detail="page_number must be >= 1")
+
+    pdf_path = _resolve_chapter_pdf(chapter_id)
+    safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(chapter_id))
+    cache_dir = "data/cache/figures"
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_path = os.path.join(cache_dir, f"{safe_id}_p{page_number}.png")
+
+    if _is_cache_fresh(cache_path, pdf_path):
+        return FileResponse(
+            cache_path,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    doc = fitz.open(pdf_path)
+    idx = page_number - 1
+    if idx < 0 or idx >= len(doc):
+        doc.close()
+        raise HTTPException(status_code=404, detail="Page out of range")
+
+    page = doc[idx]
+    rects = page.search_for("Activity") + page.search_for("Figure")
+    if rects:
+        min_y = max(0, min(r.y0 for r in rects) - 20)
+        max_y = min(page.rect.height, max(r.y1 for r in rects) + 210)
+        clip = fitz.Rect(20, min_y, page.rect.width - 20, max_y)
+        pix = page.get_pixmap(dpi=160, clip=clip)
+    else:
+        pix = page.get_pixmap(dpi=140)
+
+    pix.save(cache_path)
+    doc.close()
+    return FileResponse(
+        cache_path,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 @app.post("/assessment")
-async def generate_assessment(request: QueryRequest):
+async def generate_assessment(
+    request: QueryRequest,
+    x_openrouter_key: Optional[str] = Header(default=None),
+    x_gemini_key: Optional[str] = Header(default=None),
+    x_ai_model: Optional[str] = Header(default=None),
+):
     """
     Generates flashcards and quizzes based on a topic or subject context.
     """
@@ -195,15 +572,16 @@ Output strictly in JSON format with the following structure:
 
 Ensure questions are diverse and cover key concepts from the context.
 """
-        raw_response = pipeline.generate_text(prompt)
+        raw_response = pipeline.generate_text(
+            prompt,
+            user_openrouter_key=x_openrouter_key,
+            user_gemini_key=x_gemini_key,
+            user_model=x_ai_model,
+        )
         
         # Robust JSON extraction
         import re
         try:
-            # Match the first outer-most JSON object
-            # This regex looks for { ... } including nested braces
-            # Because simple matching is hard with nested structures, we'll try a simpler approach first:
-            # Find the first '{' and the last '}'
             start_idx = raw_response.find('{')
             end_idx = raw_response.rfind('}')
             
@@ -213,13 +591,10 @@ Ensure questions are diverse and cover key concepts from the context.
             else:
                 raise ValueError("No JSON object found in response")
         except json.JSONDecodeError:
-            # Attempt to fix common JSON errors (like trailing commas) could go here
-            # For now, let's retry logging and fall through
             print(f"JSON Parsing Failed. Raw output:\n{raw_response}")
             raise
     except Exception as e:
         print(f"Assessment generation error: {e}")
-        # Return a fallback structure if parsing fails
         return {
             "topic": request.subject or "Study Session",
             "flashcards": [
@@ -227,13 +602,18 @@ Ensure questions are diverse and cover key concepts from the context.
             ],
             "quiz": []
         }
+
 @app.post("/mission")
-async def generate_mission(request: MissionRequest):
+async def generate_mission(
+    request: MissionRequest,
+    x_openrouter_key: Optional[str] = Header(default=None),
+    x_gemini_key: Optional[str] = Header(default=None),
+    x_ai_model: Optional[str] = Header(default=None),
+):
     """
     Analyzes student data via LLM to generate a personalized daily mission.
     """
     try:
-        # Construct the context for the LLM
         stats_context = f"""
         Student: {request.displayName}
         Persona: {request.persona}
@@ -258,9 +638,13 @@ async def generate_mission(request: MissionRequest):
         }}
         """
         
-        raw_response = pipeline.generate_text(prompt)
+        raw_response = pipeline.generate_text(
+            prompt,
+            user_openrouter_key=x_openrouter_key,
+            user_gemini_key=x_gemini_key,
+            user_model=x_ai_model,
+        )
         
-        # Clean response
         clean_json = raw_response.strip()
         if clean_json.startswith("```json"):
             clean_json = clean_json.split("```json")[1].split("```")[0].strip()
@@ -278,7 +662,12 @@ async def generate_mission(request: MissionRequest):
         }
 
 @app.post("/mindmap")
-async def generate_mindmap(request: QueryRequest):
+async def generate_mindmap(
+    request: QueryRequest,
+    x_openrouter_key: Optional[str] = Header(default=None),
+    x_gemini_key: Optional[str] = Header(default=None),
+    x_ai_model: Optional[str] = Header(default=None),
+):
     """
     Generates a Mermaid.js mindmap script based on a topic or chapter context.
     """
@@ -301,7 +690,6 @@ async def generate_mindmap(request: QueryRequest):
         context = "\n---\n".join([doc.page_content for doc in docs])
         
         # 3. Generate structured mindmap script
-        # Simplified prompt for smaller models
         prompt = f"""Create a Mermaid.js mindmap for: {request.query}.
         
         Rules:
@@ -314,7 +702,12 @@ async def generate_mindmap(request: QueryRequest):
         Context to use:
         {context[:500]}...
         """
-        mindmap_script = pipeline.generate_text(prompt)
+        mindmap_script = pipeline.generate_text(
+            prompt,
+            user_openrouter_key=x_openrouter_key,
+            user_gemini_key=x_gemini_key,
+            user_model=x_ai_model,
+        )
         
         # Clean response
         import re

@@ -1,3 +1,25 @@
-version https://git-lfs.github.com/spec/v1
-oid sha256:70375aa59182091861f83d993b20840cdac4d5a4ce3361b7cd960d960e72fad0
-size 2260
+{
+    "metadata": {
+        "source": "data/raw/10/Science/jesc1an.pdf",
+        "filename": "jesc1an.pdf",
+        "grade": "10",
+        "subject": "Science"
+    },
+    "pages": [
+        {
+            "page_number": 1,
+            "content": "A n s w e r s Chapter 1 1.\n\n(i) 2. (d) 3.\n\n(a) Chapter 2 1.\n\n(d) 2. (b) 3.\n\n(d) 4.\n\n(c) Chapter 3 1.\n\n(d) 2. (c) 3.\n\n(a) 4.\n\n(c) Chapter 4 1.\n\n(b) 2. (c) 3.\n\n(b) Chapter 5 1.\n\n(c) 2. (a) 3.\n\n(d) 4.\n\n(b) Chapter 6 1.\n\n(d) 2. (b) 3.\n\n(d) Chapter 7 1.\n\n(b) 2. (c) 3.\n\n(d) Chapter 8 1.\n\n(c) Chapter 9 1.\n\n(d) 2. (d) 3.\n\n(b) 4.\n\n(a) 5. (d) 6.\n\n(c) 7.\n\nDistance less than 15 cm; virtual; Enlarged.\n\n9.\n\nYes 10.\n\n16.7 cm from the lens on the other side; 3.3 cm, reduced; real, inverted.\n\n11.\n\n30 cm 12.\n\n6.0 cm, behind the mirror; virtual, erect 13.\n\nm = 1 indicates that image formed by a plane mirror is of the same size as the object.\n\nFurther, the positive sign of m indicates that the image is virtual and erect.\n\n14.\n\n8.6 cm, behind the mirror; virtual, erect; 2.2 cm, reduced.\n\n15.\n\n54 cm on the object side; 14 cm, magnified; real, inverted.\n\n16.\n\n–0.50 m; concave lens 17.\n\n+ 0.67 m; converging lens",
+            "type": "text"
+        },
+        {
+            "page_number": 2,
+            "content": "Answers Chapter 10 1.\n\n(b) 2. (d) 3.\n\n(c) 4.\n\n(c) 5.\n\n(i) –0.18 m;\n\n(ii) +0.67 m 6.\n\nConcave lens; –1.25 D 7.\n\nConvex lens; +3.0 D Chapter 11 1.\n\n(d) 2.  (b) 3.  (d) 4.  (c) 5.\n\nParallel 6. 122.7 m; ¼ times 7.\n\n3.33 Ω 8. 4.8 kΩ 9. 0.67 A 10.\n\n4 resistors 12. 110 bulbs 13.\n\n9.2 A, 4.6 A, 18.3 A\n\n14.\n\n(i) 8 W;\n\n(ii) 8 W 15.\n\n0.73 A\n\n16.\n\n250 W TV set in 1 hour 17.\n\n1100 W 18.\n\n(b) High resistivity of alloys (d) inversely.\n\nChapter 12 1.\n\n(d) 2.\n\n(c) 3.\n\n(a) True (b) False 6.\n\nvertically downwards 7.\n\n(i) Right-hand thumb rule, (ii) Fleming’s left-hand rule Chapter 13 1.\n\n(a), (c), (d) 2.   (b) 3.   (d)",
+            "type": "text"
+        },
+        {
+            "page_number": 3,
+            "content": "NOTES",
+            "type": "text"
+        }
+    ]
+}

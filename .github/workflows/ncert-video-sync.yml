@@ -1,0 +1,64 @@
+name: NCERT Official Video Auto-Link (Daily RSS & Playlists)
+
+on:
+  schedule:
+    # Runs daily at 03:30 UTC to automatically link newly uploaded @NCERTOFFICIAL videos
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+    inputs:
+      classes:
+        description: "Classes to sync (e.g. 5-12 or 10)"
+        required: false
+        default: "5-12"
+      full:
+        description: "Run full per-chapter search in addition to RSS/playlists"
+        required: false
+        default: "false"
+  repository_dispatch:
+    types: [ncert-video-sync]
+
+permissions:
+  contents: write
+
+jobs:
+  sync-ncert-videos:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Auto-link new official NCERT videos
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          CLASSES="${{ github.event.inputs.classes || github.event.client_payload.classes || '5-12' }}"
+          MODE_FLAG="--rss-only"
+          if [ "${{ github.event.inputs.full }}" = "true" ]; then
+            MODE_FLAG=""
+          fi
+          python -m src.ingestion.video_sync --classes "$CLASSES" $MODE_FLAG
+
+      - name: Commit updated video catalog
+        run: |
+          git config user.name "ncert-auto-sync[bot]"
+          git config user.email "ncert-auto-sync[bot]@users.noreply.github.com"
+          git add data/video_catalog.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ncert-videos): auto-link new official NCERT videos ($(date -u +%Y-%m-%d))"
+            git push
+          else
+            echo "No new NCERT syllabus videos detected today."
+          fi
+
+      - name: Notify backend webhook (optional)
+        if: ${{ secrets.NCERT_WEBHOOK_URL != '' }}
+        run: |
+          curl -fsS -X POST "${{ secrets.NCERT_WEBHOOK_URL }}/webhook/ncert-videos-sync" \
+            -H "Content-Type: application/json" \
+            -H "X-Webhook-Secret: ${{ secrets.NCERT_WEBHOOK_SECRET }}" \
+            -d '{"classes":"${{ github.event.inputs.classes || '5-12' }}","rss_only":true}' || true
