@@ -1,7 +1,7 @@
 {
   "channel_id": "UCT0s92hGjqLX6p7qY9BBrSA",
   "channel_url": "https://www.youtube.com/channel/UCT0s92hGjqLX6p7qY9BBrSA",
-  "last_sync": "2026-12-31T11:26:27.298470+00:00",
+  "last_sync": "2027-01-01T11:40:39.968382+00:00",
   "rss_count": 15,
   "playlists": [
     {
@@ -4474,8 +4474,28 @@
       "chapter_number": 11,
       "chapter_title": "Areas Related to Circles",
       "search_url": "https://www.youtube.com/channel/UCT0s92hGjqLX6p7qY9BBrSA/search?query=Class+10+Areas+Related+to+Circles",
-      "synced_at": "2026-12-29T02:25:39.544360+00:00",
+      "synced_at": "2027-01-01T11:40:39.968382+00:00",
       "videos": [
+        {
+          "video_id": "6ynigAXllBs",
+          "title": "NCERT Chapter 11 Areas Related to Circles Subject: Mathematics (Grade: X) Live",
+          "url": "https://www.youtube.com/watch?v=6ynigAXllBs",
+          "embed_url": "https://www.youtube-nocookie.com/embed/6ynigAXllBs",
+          "thumbnail_url": "https://i.ytimg.com/vi/6ynigAXllBs/hqdefault.jpg",
+          "duration": "",
+          "published": "2027-01-01",
+          "language": "en",
+          "part": null,
+          "is_live": true,
+          "score": 128,
+          "source": "ncert_channel_rss",
+          "match_reasons": [
+            "exact_grade",
+            "exact_chapter",
+            "subject_match",
+            "title_overlap:areas,related,circles"
+          ]
+        },
         {
           "video_id": "_eR7tqNlpCE",
           "title": "NCERT: Chapter 11: Areas Related to Circles Subject: Mathematics (Grade: X) Live",
@@ -4562,24 +4582,6 @@
           "published": "Streamed 6y ago",
           "language": "en",
           "part": 1,
-          "is_live": true,
-          "score": 73,
-          "source": "ncert_official_search",
-          "match_reasons": [
-            "subject_match",
-            "title_overlap:areas,related,circles"
-          ]
-        },
-        {
-          "video_id": "XG7HQQRiVbw",
-          "title": "Live Interaction : Areas related to circles - 3 Subject : Mathematics",
-          "url": "https://www.youtube.com/watch?v=XG7HQQRiVbw",
-          "embed_url": "https://www.youtube-nocookie.com/embed/XG7HQQRiVbw",
-          "thumbnail_url": "https://i.ytimg.com/vi/XG7HQQRiVbw/hqdefault.jpg",
-          "duration": "25:09",
-          "published": "Streamed 6y ago",
-          "language": "en",
-          "part": 3,
           "is_live": true,
           "score": 73,
           "source": "ncert_official_search",
